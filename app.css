@@ -490,3 +490,6 @@ select.field-input { padding-right: 0.5rem; cursor: pointer; }
 .check-row { display: flex; align-items: center; gap: 0.625rem; margin: 0.75rem 0; font-weight: var(--font-weight-bold); cursor: pointer; }
 .check-row input { width: 1.125rem; height: 1.125rem; accent-color: var(--color-primary); }
 .panel-actions .field-input { width: auto; min-width: 12rem; }
+
+/* ポイント充当（クレジット画面のカードごとの欄） */
+.point-line { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.375rem; }

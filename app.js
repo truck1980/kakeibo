@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.4.0';
+  const APP_VERSION = '6.5.0';
   const STORAGE_KEY = 'kantan-kakeibo-v1';
   const MAX_DIGITS = 7;        // 金額は最大 9,999,999円
   const COLOR_COUNT = 12;      // theme.css の --cat-1 〜 --cat-12
@@ -184,6 +184,7 @@
       accounts: [],     // 銀行口座 { id, name, openingBalance（基準日の始まりの残高）, openingDate }
       cash: null,       // 手元の現金 { openingBalance（基準日の始まりの残高）, openingDate }（null＝管理していない）
       moves: [],        // 口座の入金・出金、電子マネーのチャージ { id, date, type, accountId, payId, fromType, fromId, amount, memo, createdAt }
+      cardPoints: [],   // カードのポイントを支払いに充てた分 { id, cardId, billMonth（引き落とされる月 YYYY-MM）, amount（円）, memo, createdAt }
       records: [],      // 支出の記録
       incomes: [],      // 月初の収入 { id, month, name, amount, accountId（入金される口座・空＝なし）, day（0＝指定なし） }
       fixeds: [],       // 月初の固定費 { id, month, name, amount, accountId（空＝現金支出）, day（0＝指定なし） }
@@ -409,6 +410,13 @@
       const pay = payments.find((x) => x.id === mv.payId);
       if (pay && pay.openingDate && mv.date < pay.openingDate) pay.openingDate = mv.date;
     }
+    // カードのポイントを支払いに充てた分（カードが無くなった分は読みこまない）
+    const cardPoints = [];
+    for (const c of Array.isArray(obj.cardPoints) ? obj.cardPoints : []) {
+      const amount = Math.round(Number(c && c.amount));
+      if (!c || !(amount > 0) || !isMonth(c.billMonth) || !payments.some((x) => x.id === c.cardId && x.kind === 'card')) continue;
+      cardPoints.push({ id: String(c.id || newId()), cardId: c.cardId, billMonth: c.billMonth, amount: Math.min(amount, maxAmount), memo: typeof c.memo === 'string' ? c.memo.slice(0, 40) : '', createdAt: Number(c.createdAt) || 0 });
+    }
     // 登録した項目名。古いデータ（登録がない）は、標準の項目と、これまで入れた名前を引き継ぐ
     const variItems = [];
     const addVariItem = (n) => {
@@ -427,6 +435,7 @@
       accounts,
       cash,
       moves,
+      cardPoints,
       records,
       incomes,
       fixeds,
@@ -573,6 +582,12 @@
   function billRecords(p, billKey) {
     return [...data.records, ...cardChargeRecords(p)].filter((r) => r.paymentId === p.id && billMonthOf(p, r.date) === billKey);
   }
+  // その回の引き落としに充てたポイント
+  const billPointList = (p, billKey) => data.cardPoints.filter((c) => c.cardId === p.id && c.billMonth === billKey);
+  const billPoints = (p, billKey) => sumAmount(billPointList(p, billKey));
+  // 使った分の合計と、実際に引き落とされる金額（使った分 − 充てたポイント。0円より下にはしない）
+  const billGross = (p, billKey) => sumAmount(billRecords(p, billKey));
+  const billNet = (p, billKey) => Math.max(0, billGross(p, billKey) - billPoints(p, billKey));
   // 今日より後で、いちばん近い引き落としの月
   function nextBillMonth(p) {
     const cur = calMonthOf(ui.today);
@@ -603,8 +618,8 @@
     return cards().map((p) => {
       const key = nextBillMonth(p);
       const info = billInfo(p, key);
-      const total = sumAmount(billRecords(p, key));
-      return { p, key, info, total, st: billStatus(info, total) };
+      const total = billNet(p, key);
+      return { p, key, info, total, points: billPoints(p, key), st: billStatus(info, total) };
     }).sort((a, b) => (a.info.payDate < b.info.payDate ? -1 : a.info.payDate > b.info.payDate ? 1 : 0));
   }
 
@@ -666,8 +681,9 @@
         if (p.accountId !== id) continue;
         const keys = new Set([...data.records, ...cardChargeRecords(p)].filter((r) => r.paymentId === p.id).map((r) => billMonthOf(p, r.date)));
         for (const k of keys) {
-          const total = sumAmount(billRecords(p, k));
-          if (total > 0) add(billInfo(p, k).payDate, -total, `${p.name}の引き落とし`, { auto: true });
+          const total = billNet(p, k);
+          const pts = billPoints(p, k);
+          if (total > 0) add(billInfo(p, k).payDate, -total, `${p.name}の引き落とし${pts > 0 ? `（ポイント${yen(pts)}円を充当）` : ''}`, { auto: true });
         }
       }
       return evs.filter((e) => e.date >= a.openingDate);
@@ -849,7 +865,7 @@
     const specials = specialOf(key);
     const savings = savingOf(key);
     const cardList = cards();
-    const cardBill = cardList.reduce((sum, p) => sum + sumAmount(billRecords(p, key)), 0);
+    const cardBill = cardList.reduce((sum, p) => sum + billNet(p, key), 0);
 
     // ⓐ〜ⓕ（手書きのページの記号と同じ）
     const A = sumAmount(incomes);
@@ -883,7 +899,7 @@
           { v: h('span', { class: 'cell-pay' }, dot(p.color), p.name) },
           { v: fmtDate(info.payDate), cls: 't-date' },
           { v: `${md(info.start)}〜${md(info.end)}`, cls: 't-date' },
-          { num: true, v: yen(sumAmount(billRecords(p, bk))) },
+          { num: true, v: billPoints(p, bk) > 0 ? h('span', { title: `使った分 ${money(billGross(p, bk))} − ポイント ${money(billPoints(p, bk))}` }, h('span', { class: 'tag' }, `ポイント −${yen(billPoints(p, bk))}`), ' ', yen(billNet(p, bk))) : yen(billNet(p, bk)) },
         ],
       };
     });
@@ -1509,7 +1525,7 @@
             { v: h('span', { class: 'cell-pay' }, dot(b.p.color), b.p.name) },
             { v: fmtDate(b.info.payDate), cls: 't-date' },
             { v: `${fmtDate(b.info.start)}〜${fmtDate(b.info.end)}`, cls: 't-date' },
-            { num: true, v: money(b.total) },
+            { num: true, v: b.points > 0 ? h('span', null, h('span', { class: 'tag' }, `ポイント −${yen(b.points)}`), ' ', money(b.total)) : money(b.total) },
             { v: h('span', { class: `badge ${b.st.cls}` }, b.st.label) },
           ],
         })),
@@ -1627,14 +1643,21 @@
     for (const r of recs) { const bk = billMonthOf(p, r.date); bills.set(bk, (bills.get(bk) || 0) + r.amount); }
     const lines = [...bills].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([bk, sum]) => {
       const info = billInfo(p, bk);
-      const full = sumAmount(billRecords(p, bk));
-      const st = billStatus(info, full);
-      return h('p', { class: 'bill-meta' }, '引き落とし日 ', h('b', null, fmtDate(info.payDate)), '　',
-        h('b', { class: 'num' }, money(sum)), full !== sum ? `（この日の引き落とし全体 ${money(full)}）` : '', '　', h('span', { class: `badge ${st.cls}` }, st.label),
-        h('span', { class: 'card-memo-rule' }, `　対象：${fmtDate(info.start)}〜${fmtDate(info.end)}のご利用分`));
+      const full = billGross(p, bk);
+      const pts = billPointList(p, bk);
+      const net = billNet(p, bk);
+      const st = billStatus(info, net);
+      return h('div', { class: 'bill-meta' },
+        h('p', null, '引き落とし日 ', h('b', null, fmtDate(info.payDate)), '　',
+          h('b', { class: 'num' }, money(sum)), full !== sum ? `（この日の引き落とし全体 ${money(full)}）` : '', '　', h('span', { class: `badge ${st.cls}` }, st.label),
+          h('span', { class: 'card-memo-rule' }, `　対象：${fmtDate(info.start)}〜${fmtDate(info.end)}のご利用分`)),
+        pts.length > 0 && h('p', { class: 'point-line' },
+          ...pts.map((c) => h('button', { type: 'button', class: 'chip-btn', title: '押すと直せます', onclick: () => openPointSheet(c) },
+            `ポイント充当 −${money(c.amount)}${c.memo ? `（${c.memo}）` : ''}`)),
+          h('span', null, 'ポイントを引いた実際の引き落とし ', h('b', { class: 'num' }, money(net)))));
     });
     return panel([dot(p.color), p.name],
-      h('b', { class: 'num' }, money(total)),
+      [linkBtn('＋ ポイントを充てる', () => openPointSheet(null, { cardId: p.id, billMonth: [...bills.keys()].sort().pop() })), h('b', { class: 'num' }, money(total))],
       h('p', { class: 'bill-meta' }, payRule(p)),
       ...lines,
       recs.length
@@ -1815,6 +1838,87 @@
     openSheet(c ? '現金の始まりの残高を直す' : '現金の管理をはじめる', [
       h('div', { class: 'field-row' }, field('残高（基準日の始まり）', balance.el), field('基準日', dateInput)),
       h('p', { class: 'note' }, '基準日から後の「現金」払いの支出が自動で引かれ、銀行からの引き出しと手で入れた現金の入出金が反映されます。過去の日付から数えたいときは、その日の始まりの残高と、その日を入れてください。基準日より前の分は残高に入りません。'),
+    ], footer);
+  }
+
+  // カードのポイントを、ある回の引き落としに充てる（1ポイント＝1円として金額で入れる）
+  function openPointSheet(pt, preset = {}) {
+    const isNew = !pt;
+    const list = cards();
+    if (!list.length) { showToast('先にクレジットカードを登録してください'); return; }
+    const cardSel = selectEl(list.map((p) => [p.id, p.name]), isNew ? (preset.cardId || list[0].id) : pt.cardId, 'カード');
+    if (!cardSel.value) cardSel.value = list[0].id;
+    const billSel = h('select', { class: 'field-input', 'aria-label': '充てる引き落とし' });
+    const amount = amountField(isNew ? 0 : pt.amount);
+    const memoInput = h('input', { class: 'field-input', type: 'text', maxlength: '40', placeholder: 'なくてもOK（例：楽天ポイント）', 'aria-label': 'メモ' });
+    memoInput.value = isNew ? '' : pt.memo;
+    const info = h('p', { class: 'note' });
+    // 引き落としの回の候補：次の回を中心に、前12回・後3回（直す画面・指定があるときは、その回も必ず入れる）
+    const fillBills = (want) => {
+      const p = payById(cardSel.value);
+      const next = nextBillMonth(p);
+      const keys = new Set(Array.from({ length: 16 }, (_, i) => shiftMonth(next, i - 12)));
+      if (want) keys.add(want);
+      billSel.replaceChildren(...[...keys].sort().reverse().map((k) => {
+        const bi = billInfo(p, k);
+        return h('option', { value: k }, `${fmtDate(bi.payDate)} 引き落とし（${md(bi.start)}〜${md(bi.end)}のご利用分・${money(billGross(p, k))}）${k === next ? '　← 次の回' : ''}`);
+      }));
+      billSel.value = want || next;
+    };
+    const showInfo = () => {
+      const p = payById(cardSel.value);
+      const k = billSel.value;
+      const already = sumAmount(billPointList(p, k).filter((c) => isNew || c.id !== pt.id));
+      const gross = billGross(p, k);
+      const net = Math.max(0, gross - already - amount.get());
+      info.textContent = `この回の使った分 ${money(gross)}${already ? `／ほかに充てたポイント ${money(already)}` : ''} → 実際の引き落とし ${money(net)}。`
+        + '充てたポイントは、カードの引き落とし金額と引落口座の残高だけを減らします（支出・予算・集計の金額は変わりません）。';
+    };
+    fillBills(isNew ? (preset.cardId === cardSel.value ? preset.billMonth : null) : pt.billMonth);
+    cardSel.addEventListener('change', () => { fillBills(null); showInfo(); });
+    billSel.addEventListener('change', showInfo);
+    amount.input.addEventListener('input', showInfo);
+    showInfo();
+
+    const saveBtn = h('button', {
+      type: 'button', class: 'btn btn-primary',
+      onclick: () => {
+        const value = amount.get();
+        if (!value) { amount.input.focus(); showToast('充てた金額を入力してください'); return; }
+        const out = { id: isNew ? newId() : pt.id, cardId: cardSel.value, billMonth: billSel.value, amount: value, memo: memoInput.value.trim().slice(0, 40), createdAt: isNew ? Date.now() : pt.createdAt };
+        const p = payById(out.cardId);
+        const gross = billGross(p, out.billMonth);
+        const others = sumAmount(billPointList(p, out.billMonth).filter((c) => c.id !== out.id));
+        if (isNew) data.cardPoints.push(out);
+        else data.cardPoints[data.cardPoints.findIndex((c) => c.id === pt.id)] = out;
+        save();
+        closeSheet();
+        renderAll();
+        const over = others + value > gross ? '（使った分より多いので、引き落としは0円になります）' : '';
+        showToast(`${p.name}：${fmtDate(billInfo(p, out.billMonth).payDate)}の引き落としにポイント${money(value)}を充てました${over}`);
+      },
+    }, isNew ? '追加' : '保存');
+    const footer = [saveBtn];
+    if (!isNew) {
+      footer.unshift(h('button', {
+        type: 'button', class: 'btn btn-danger',
+        onclick: async () => {
+          const p = payById(pt.cardId);
+          const ok = await confirmDialog({ title: 'このポイント充当を削除しますか？', message: `${p.name}　${fmtDate(billInfo(p, pt.billMonth).payDate)}の引き落とし　${money(pt.amount)}${pt.memo ? '　' + pt.memo : ''}`, okLabel: '削除する', danger: true });
+          if (!ok) return;
+          data.cardPoints = data.cardPoints.filter((c) => c.id !== pt.id);
+          save();
+          closeSheet();
+          renderAll();
+          showToast('削除しました');
+        },
+      }, '削除'));
+    }
+    openSheet(isNew ? 'ポイントを支払いに充てる' : 'ポイント充当を直す', [
+      field('カード', cardSel),
+      field('充てる引き落とし', billSel),
+      h('div', { class: 'field-row' }, field('充てた金額（1ポイント＝1円）', amount.el), field('メモ', memoInput)),
+      info,
     ], footer);
   }
 
@@ -2546,6 +2650,7 @@
           data.records.forEach((r) => { if (r.paymentId === pay.id) r.paymentId = CASH_ID; });
           data.moves = data.moves.filter((m) => m.payId !== pay.id);
           data.moves.forEach((m) => { if (m.fromType === 'card' && m.fromId === pay.id) { m.fromType = 'none'; m.fromId = ''; } });
+          data.cardPoints = data.cardPoints.filter((c) => c.cardId !== pay.id);
           data.payments = data.payments.filter((p) => p.id !== pay.id);
           if (ui.paymentId === pay.id) ui.paymentId = CASH_ID;
           save();
