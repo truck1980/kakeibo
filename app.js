@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.6.0';
+  const APP_VERSION = '6.7.0';
   const STORAGE_KEY = 'kantan-kakeibo-v1';
   const MAX_DIGITS = 7;        // 金額は最大 9,999,999円
   const COLOR_COUNT = 12;      // theme.css の --cat-1 〜 --cat-12
@@ -1229,14 +1229,14 @@
     function addRow(rec) {
       let cur = rec;   // 保存済みの記録（空き行は null）
       const isEntry = !rec;   // この画面で新しく入力した行（次の行へ引き継ぐ対象）
-      const dateIn = h('input', { class: 'cell-input', type: 'text', autocomplete: 'off', 'aria-label': '日付' });
+      const dateIn = h('input', { class: 'cell-input', type: 'tel', autocomplete: 'off', 'aria-label': '日付' });
       const toHalf = () => { const v = dateIn.value.normalize('NFKC'); if (v !== dateIn.value) dateIn.value = v; };
       dateIn.addEventListener('input', (e) => { if (!e.isComposing) toHalf(); });
       dateIn.addEventListener('compositionend', toHalf);   // 全角で打っても半角にそろえる
       const catIn = h('input', { class: 'cell-input', type: 'text', list: 'cat-choice-list', autocomplete: 'off', lang: 'ja', placeholder: '例 しょ', 'aria-label': '項目' });
       const storeIn = h('input', { class: 'cell-input', type: 'text', maxlength: '20', list: 'store-list', autocomplete: 'off', lang: 'ja', 'aria-label': '購入先' });
       const memoIn = h('input', { class: 'cell-input', type: 'text', maxlength: '40', list: 'memo-list', autocomplete: 'off', lang: 'ja', 'aria-label': '品目' });
-      const amountIn = h('input', { class: 'cell-input num', type: 'text', autocomplete: 'off', 'aria-label': '金額' });
+      const amountIn = h('input', { class: 'cell-input num', type: 'tel', autocomplete: 'off', 'aria-label': '金額' });
       const paySel = h('select', { class: 'cell-input', 'aria-label': '支払い方法' },
         data.payments.map((p) => h('option', { value: p.id }, p.name)));
       const getAmt = attachAmountFormat(amountIn, MAX_DIGITS, true);
@@ -1332,6 +1332,32 @@
         const el = e.target;
         if (!cur && [dateIn, catIn, storeIn].includes(el) && el.value) setTimeout(() => { if (document.activeElement === el) el.select(); }, 0);
       });
+      // 矢印キー：上下は同じ列の前後の行へ、左右は隣の欄へ（文字の途中では、カーソルの移動のまま）
+      tr.addEventListener('keydown', (e) => {
+        if (!e.key.startsWith('Arrow') || e.isComposing || e.keyCode === 229
+          || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
+        const i = fields.indexOf(e.target);
+        if (i < 0) return;
+        const el = e.target;
+        let next;
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          const row = e.key === 'ArrowUp' ? tr.previousElementSibling : tr.nextElementSibling;
+          e.preventDefault();   // 支払い方法の中身が変わったり、候補の一覧が開いたりしないようにする
+          next = row && row.querySelectorAll('.cell-input')[i];
+        } else {
+          const left = e.key === 'ArrowLeft';
+          if (el !== paySel) {
+            const all = el.selectionStart === 0 && el.selectionEnd === el.value.length;
+            const edge = el.selectionStart === el.selectionEnd && el.selectionStart === (left ? 0 : el.value.length);
+            if (!all && !edge) return;
+          }
+          e.preventDefault();
+          next = fields[i + (left ? -1 : 1)];
+        }
+        if (!next) return;
+        next.focus();
+        if (next !== paySel) next.select();
+      });
       // Enter で次の欄へ。支払い方法で Enter を押すと、次の行の日付へ
       tr.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || !fields.includes(e.target)) return;
@@ -1375,7 +1401,7 @@
             h('th', { class: 't-num c-amount' }, '金額'), h('th', { class: 'c-pay' }, '支払い方法'), h('th', { class: 'c-del' }, ''))),
           tbody,
           h('tfoot', null, h('tr', null, countTd, totalTd, h('td', { colspan: '2' }, ''))))),
-        h('p', { class: 'note note-pad' }, '日付・項目・購入先・品目・金額・支払い方法を入れると、その行が自動で記録されます（日付・項目・金額が必要です）。日付は「10.30」「11/1」のように打てば今年の日付になります。金額を「1000＋」のように打つと、税抜として項目の税率（初期は食費8%・ほか10%）をかけ、1円未満は切り上げた税込の金額になります。項目は「しょ」（食費）や「しゅ」（趣味）のようによみの最初の字を打てば選ばれます（当てはまる項目が複数あるときは、もう少し打つか一覧から選びます）。購入先は同じ名前でそろえて入れると、集計で購入先ごとの合計が見られます。Enterキーで次の欄、支払い方法のEnterで次の行へ進みます。次の行には、前に入れた日付・項目・購入先・支払い方法が入ります（違うときは、そのまま打てば書きかわります）。入れた行は、あとから直接書きかえたり、右端の×で消したりできます。赤い行は、項目か金額が足りなくて、まだ記録されていません。')),
+        h('p', { class: 'note note-pad' }, '日付・項目・購入先・品目・金額・支払い方法を入れると、その行が自動で記録されます（日付・項目・金額が必要です）。日付は「10.30」「11/1」のように打てば今年の日付になります。金額を「1000＋」のように打つと、税抜として項目の税率（初期は食費8%・ほか10%）をかけ、1円未満は切り上げた税込の金額になります。項目は「しょ」（食費）や「しゅ」（趣味）のようによみの最初の字を打てば選ばれます（当てはまる項目が複数あるときは、もう少し打つか一覧から選びます）。購入先は同じ名前でそろえて入れると、集計で購入先ごとの合計が見られます。Enterキーで次の欄、支払い方法のEnterで次の行へ進みます。矢印キーで上下左右の欄へ移れます（一覧を開くときは Alt＋↓）。次の行には、前に入れた日付・項目・購入先・支払い方法が入ります（違うときは、そのまま打てば書きかわります）。入れた行は、あとから直接書きかえたり、右端の×で消したりできます。赤い行は、項目か金額が足りなくて、まだ記録されていません。')),
       h('datalist', { id: 'memo-list' }, memos.map((m) => h('option', { value: m }))),
       h('datalist', { id: 'store-list' }, stores.map((m) => h('option', { value: m }))),
       h('datalist', { id: 'cat-choice-list' }, data.categories.map((c) => h('option', { value: catLabel(c), label: c.yomi || '' }))));
