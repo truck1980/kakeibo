@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.7.0';
+  const APP_VERSION = '6.8.0';
   const STORAGE_KEY = 'kantan-kakeibo-v1';
   const MAX_DIGITS = 7;        // 金額は最大 9,999,999円
   const COLOR_COUNT = 12;      // theme.css の --cat-1 〜 --cat-12
@@ -1229,14 +1229,14 @@
     function addRow(rec) {
       let cur = rec;   // 保存済みの記録（空き行は null）
       const isEntry = !rec;   // この画面で新しく入力した行（次の行へ引き継ぐ対象）
-      const dateIn = h('input', { class: 'cell-input', type: 'tel', autocomplete: 'off', 'aria-label': '日付' });
+      const dateIn = h('input', { class: 'cell-input', type: 'text', autocomplete: 'off', 'aria-label': '日付' });
       const toHalf = () => { const v = dateIn.value.normalize('NFKC'); if (v !== dateIn.value) dateIn.value = v; };
       dateIn.addEventListener('input', (e) => { if (!e.isComposing) toHalf(); });
       dateIn.addEventListener('compositionend', toHalf);   // 全角で打っても半角にそろえる
       const catIn = h('input', { class: 'cell-input', type: 'text', list: 'cat-choice-list', autocomplete: 'off', lang: 'ja', placeholder: '例 しょ', 'aria-label': '項目' });
       const storeIn = h('input', { class: 'cell-input', type: 'text', maxlength: '20', list: 'store-list', autocomplete: 'off', lang: 'ja', 'aria-label': '購入先' });
       const memoIn = h('input', { class: 'cell-input', type: 'text', maxlength: '40', list: 'memo-list', autocomplete: 'off', lang: 'ja', 'aria-label': '品目' });
-      const amountIn = h('input', { class: 'cell-input num', type: 'tel', autocomplete: 'off', 'aria-label': '金額' });
+      const amountIn = h('input', { class: 'cell-input num', type: 'text', autocomplete: 'off', 'aria-label': '金額' });
       const paySel = h('select', { class: 'cell-input', 'aria-label': '支払い方法' },
         data.payments.map((p) => h('option', { value: p.id }, p.name)));
       const getAmt = attachAmountFormat(amountIn, MAX_DIGITS, true);
