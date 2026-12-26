@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.8.0';
+  const APP_VERSION = '6.9.0';
   const STORAGE_KEY = 'kantan-kakeibo-v1';
   const MAX_DIGITS = 7;        // 金額は最大 9,999,999円
   const COLOR_COUNT = 12;      // theme.css の --cat-1 〜 --cat-12
@@ -1240,6 +1240,8 @@
       const paySel = h('select', { class: 'cell-input', 'aria-label': '支払い方法' },
         data.payments.map((p) => h('option', { value: p.id }, p.name)));
       const getAmt = attachAmountFormat(amountIn, MAX_DIGITS, true);
+      directInput(dateIn);
+      directInput(amountIn);
       const fields = [dateIn, catIn, storeIn, memoIn, amountIn, paySel];
 
       dateIn.value = cur ? slashDate(cur.date) : '';
@@ -1349,7 +1351,16 @@
           if (el !== paySel) {
             const all = el.selectionStart === 0 && el.selectionEnd === el.value.length;
             const edge = el.selectionStart === el.selectionEnd && el.selectionStart === (left ? 0 : el.value.length);
-            if (!all && !edge) return;
+            if (!all && !edge) {
+              // 専用の欄は、カーソルの移動も自分で行う
+              if (el.readOnly) {
+                e.preventDefault();
+                const step = el.selectionStart === el.selectionEnd ? 1 : 0;
+                const pos = left ? el.selectionStart - step : el.selectionEnd + step;
+                el.setSelectionRange(pos, pos);
+              }
+              return;
+            }
           }
           e.preventDefault();
           next = fields[i + (left ? -1 : 1)];
@@ -2237,6 +2248,49 @@
     input.addEventListener('input', (e) => { if (!e.isComposing) format(); });
     input.addEventListener('compositionend', format);
     return () => Number(input.value.replace(/[^0-9]/g, '')) || 0;
+  }
+
+  // 日付・金額の欄を、日本語入力を通さない専用の欄にする（日本語入力の状態は変えないので、次の欄に移れば元のまま）。
+  // 読み取り専用にすると日本語入力が働かないので、押されたキーを自分で書き足す。
+  // 指で操作する端末は、画面のキーボードが出なくなるので、ふつうの欄のままにする。
+  function directInput(input) {
+    if (window.matchMedia('(pointer: coarse)').matches) return;
+    input.readOnly = true;
+    let dirty = false;   // 書きかえたあと、まだ「変わった」を知らせていない
+    const put = (text, a = input.selectionStart, b = input.selectionEnd) => {
+      const old = input.value;
+      input.setRangeText(text, a, b, 'end');
+      if (input.value === old) return;
+      dirty = true;
+      input.dispatchEvent(new Event('input'));
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const a = input.selectionStart, b = input.selectionEnd;
+      if (e.key === 'Backspace') put('', a === b ? Math.max(a - 1, 0) : a, b);
+      else if (e.key === 'Delete') put('', a, a === b ? Math.min(b + 1, input.value.length) : b);
+      else if (e.key === 'Home') input.setSelectionRange(0, 0);
+      else if (e.key === 'End') input.setSelectionRange(input.value.length, input.value.length);
+      else if (/^[0-9.,\/+-]$/.test(e.key)) put(e.key);
+      else return;
+      e.preventDefault();
+    });
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const text = e.clipboardData.getData('text').normalize('NFKC').replace(/[^0-9.,\/+年月日-]/g, '');
+      if (text) put(text);
+    });
+    input.addEventListener('cut', (e) => {
+      if (input.selectionStart === input.selectionEnd) return;
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', input.value.slice(input.selectionStart, input.selectionEnd));
+      put('');
+    });
+    input.addEventListener('blur', () => {
+      if (!dirty) return;
+      dirty = false;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
   }
 
   function amountField(initial, maxDigits = MAX_DIGITS) {
