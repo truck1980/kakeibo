@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.5.0';
+  const APP_VERSION = '6.6.0';
   const STORAGE_KEY = 'kantan-kakeibo-v1';
   const MAX_DIGITS = 7;        // 金額は最大 9,999,999円
   const COLOR_COUNT = 12;      // theme.css の --cat-1 〜 --cat-12
@@ -491,6 +491,7 @@
     tab: 'spend',
     categoryId: null,    // 入力中のカテゴリ
     paymentId: CASH_ID,  // 入力中の支払い方法（記録したあとも残す）
+    last: null,          // 支出の表で最後に入力した内容（次の行に引き継ぐ）
     date: todayStr(),    // 入力中の日付
     today: todayStr(),
     viewMonth: monthOf(todayStr()),  // 月初・支出・月間集計・クレジットで共通の、見ている月
@@ -1210,9 +1211,11 @@
     const key = ui.viewMonth;
     if (!data.payments.some((p) => p.id === ui.paymentId)) ui.paymentId = CASH_ID;
     const recs = data.records.filter((r) => monthOf(r.date) === key).sort(byDate);
-    let lastDate = recs.length ? recs[recs.length - 1].date : (monthOf(ui.today) === key ? ui.today : periodOf(key).start);
     let lastPay = recs.length ? recs[recs.length - 1].paymentId : ui.paymentId;
     if (!data.payments.some((p) => p.id === lastPay)) lastPay = CASH_ID;
+    // 空き行に引き継ぐ「前に入力した内容」。この月の分がなければ、この月でいちばん後に入れた記録
+    const prevEntry = () => (ui.last && ui.last.view === key ? ui.last
+      : recs.reduce((a, r) => (!a || (r.createdAt || 0) > (a.createdAt || 0) ? r : a), null));
 
     const tbody = h('tbody');
     const totalTd = h('td', { class: 't-num' });
@@ -1225,6 +1228,7 @@
 
     function addRow(rec) {
       let cur = rec;   // 保存済みの記録（空き行は null）
+      const isEntry = !rec;   // この画面で新しく入力した行（次の行へ引き継ぐ対象）
       const dateIn = h('input', { class: 'cell-input', type: 'text', autocomplete: 'off', 'aria-label': '日付' });
       const toHalf = () => { const v = dateIn.value.normalize('NFKC'); if (v !== dateIn.value) dateIn.value = v; };
       dateIn.addEventListener('input', (e) => { if (!e.isComposing) toHalf(); });
@@ -1244,6 +1248,21 @@
       memoIn.value = cur ? cur.memo : '';
       amountIn.value = cur ? yen(cur.amount) : '';
       paySel.value = cur ? cur.paymentId : lastPay;
+
+      // 空き行を選んだら、日付・項目・購入先・支払い方法に前の内容を入れる（手を付けた行はそのまま）
+      const values = () => [dateIn.value, catIn.value, storeIn.value, paySel.value, memoIn.value, amountIn.value].join('\t');
+      let auto = values();   // 自動で入れたままの状態
+      let autoCat = '', autoStore = '';
+      const carryOver = () => {
+        const prev = prevEntry();
+        if (cur || !prev || values() !== auto) return;
+        const cat = data.categories.find((c) => c.id === prev.categoryId);
+        dateIn.value = slashDate(prev.date);
+        autoCat = catIn.value = cat ? catLabel(cat) : '';
+        autoStore = storeIn.value = prev.store || '';
+        if (data.payments.some((p) => p.id === prev.paymentId)) paySel.value = prev.paymentId;
+        auto = values();
+      };
 
       const delBtn = h('button', { type: 'button', class: 'icon-btn row-del', 'aria-label': 'この行を削除', title: 'この行を削除', hidden: !cur }, icon('close'));
       const td = (el, cls) => h('td', { class: cls || null }, el);
@@ -1282,7 +1301,9 @@
         const memo = memoIn.value.trim().slice(0, 40);
         const paymentId = paySel.value;
         const filled = amount > 0 && categoryId && isDateStr(date) && !taxWait;
-        tr.classList.toggle('is-invalid', !filled && !!(amount || catText || memo || store));
+        // 引き継いだだけの項目・購入先は、赤い行にしない
+        tr.classList.toggle('is-invalid', !filled && !!(amount || memo
+          || (catText && catIn.value !== autoCat) || (store && store !== autoStore)));
         if (!filled) return;
         if (cur) {
           Object.assign(cur, { amount, categoryId, paymentId, date, store, memo });
@@ -1295,16 +1316,22 @@
           cur = r;
           tr.classList.remove('is-new');
           delBtn.hidden = false;
-          lastDate = date;
           lastPay = paymentId;
           ui.paymentId = paymentId;
           if (tr === tbody.lastElementChild) addRow(null);
         }
+        if (isEntry) ui.last = { view: key, date, categoryId, store, paymentId };
         updateTotal();
         if (monthOf(date) !== key) showToast(`${fmtMonth(monthOf(date))}の分として記録しました（この表は${fmtMonth(key)}です）`);
       };
 
       tr.addEventListener('change', commit);
+      tr.addEventListener('focusin', (e) => {
+        if (!tr.contains(e.relatedTarget)) carryOver();
+        // 引き継いだ内容は全部選んだ状態にして、そのまま打てば書きかわるようにする
+        const el = e.target;
+        if (!cur && [dateIn, catIn, storeIn].includes(el) && el.value) setTimeout(() => { if (document.activeElement === el) el.select(); }, 0);
+      });
       // Enter で次の欄へ。支払い方法で Enter を押すと、次の行の日付へ
       tr.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || !fields.includes(e.target)) return;
@@ -1348,7 +1375,7 @@
             h('th', { class: 't-num c-amount' }, '金額'), h('th', { class: 'c-pay' }, '支払い方法'), h('th', { class: 'c-del' }, ''))),
           tbody,
           h('tfoot', null, h('tr', null, countTd, totalTd, h('td', { colspan: '2' }, ''))))),
-        h('p', { class: 'note note-pad' }, '日付・項目・購入先・品目・金額・支払い方法を入れると、その行が自動で記録されます（日付・項目・金額が必要です）。日付は「10.30」「11/1」のように打てば今年の日付になります。金額を「1000＋」のように打つと、税抜として項目の税率（初期は食費8%・ほか10%）をかけ、1円未満は切り上げた税込の金額になります。項目は「しょ」（食費）や「しゅ」（趣味）のようによみの最初の字を打てば選ばれます（当てはまる項目が複数あるときは、もう少し打つか一覧から選びます）。購入先は同じ名前でそろえて入れると、集計で購入先ごとの合計が見られます。Enterキーで次の欄、支払い方法のEnterで次の行へ進みます。入れた行は、あとから直接書きかえたり、右端の×で消したりできます。赤い行は、項目か金額が足りなくて、まだ記録されていません。')),
+        h('p', { class: 'note note-pad' }, '日付・項目・購入先・品目・金額・支払い方法を入れると、その行が自動で記録されます（日付・項目・金額が必要です）。日付は「10.30」「11/1」のように打てば今年の日付になります。金額を「1000＋」のように打つと、税抜として項目の税率（初期は食費8%・ほか10%）をかけ、1円未満は切り上げた税込の金額になります。項目は「しょ」（食費）や「しゅ」（趣味）のようによみの最初の字を打てば選ばれます（当てはまる項目が複数あるときは、もう少し打つか一覧から選びます）。購入先は同じ名前でそろえて入れると、集計で購入先ごとの合計が見られます。Enterキーで次の欄、支払い方法のEnterで次の行へ進みます。次の行には、前に入れた日付・項目・購入先・支払い方法が入ります（違うときは、そのまま打てば書きかわります）。入れた行は、あとから直接書きかえたり、右端の×で消したりできます。赤い行は、項目か金額が足りなくて、まだ記録されていません。')),
       h('datalist', { id: 'memo-list' }, memos.map((m) => h('option', { value: m }))),
       h('datalist', { id: 'store-list' }, stores.map((m) => h('option', { value: m }))),
       h('datalist', { id: 'cat-choice-list' }, data.categories.map((c) => h('option', { value: catLabel(c), label: c.yomi || '' }))));
