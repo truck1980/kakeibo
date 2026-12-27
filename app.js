@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.9.0';
+  const APP_VERSION = '7.0.0';
   const STORAGE_KEY = 'kantan-kakeibo-v1';
   const MAX_DIGITS = 7;        // 金額は最大 9,999,999円
   const COLOR_COUNT = 12;      // theme.css の --cat-1 〜 --cat-12
@@ -36,6 +36,9 @@
   function cleanStore(s) {
     return String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim().slice(0, 20);
   }
+  // 品目を探すときの形（全角・半角、カタカナ・ひらがな、英字の大小、空白の違いを無視する）
+  const itemKey = (s) => toHiragana(s).toLowerCase().replace(/\s+/g, '');
+  const LOW_UNITS = ['g', 'kg', 'ml', 'L', '個', '本', '枚', '袋', 'パック', '箱', 'ロール'];  // 底値の量の単位
   const storeKey = (s) => (s ? s.toLowerCase() : STORE_NONE);
   const STORE_NONE = '__none';
 
@@ -194,6 +197,7 @@
       specials: [],     // 月初の特別支出 { id, month, name, day, source, amount }
       savings: [],      // 月初の貯蓄まとめ { id, month, name, amount }
       memos: {},        // 月ごとのメモ { 'YYYY-MM': 文字 }
+      lows: [],         // 品目の底値 { id, item, price（円）, qty（量・0＝指定なし）, unit, store, date }
       settings: { lastBackup: null, theme: 'auto', closingDay: DEFAULT_CLOSING_DAY },
     };
   }
@@ -427,6 +431,15 @@
     else { DEFAULT_VARI_ITEMS.forEach(addVariItem); varis.forEach((v) => addVariItem(v.name)); }
     const cashIn = obj.cash && typeof obj.cash === 'object' ? obj.cash : null;
     const cash = cashIn ? { openingBalance: balance0(cashIn.openingBalance), openingDate: isDate(cashIn.openingDate) ? cashIn.openingDate : todayStr() } : null;
+    // 品目の底値（古いデータには無いので、空で読みこむ）
+    const lows = [];
+    for (const l of Array.isArray(obj.lows) ? obj.lows : []) {
+      const price = Math.round(Number(l && l.price));
+      const item = l && typeof l.item === 'string' ? l.item.trim().slice(0, 40) : '';
+      if (!item || !(price > 0)) continue;
+      const qty = Number(l.qty) > 0 ? Math.min(Number(l.qty), 999999) : 0;
+      lows.push({ id: String(l.id || newId()), item, price: Math.min(price, maxAmount), qty, unit: qty && LOW_UNITS.includes(l.unit) ? l.unit : '', store: cleanStore(l.store), date: isDate(l.date) ? l.date : todayStr() });
+    }
     const st = obj.settings || {};
     return {
       version: 3,
@@ -445,6 +458,7 @@
       specials,
       savings,
       memos,
+      lows,
       settings: {
         lastBackup: isDate(st.lastBackup) ? st.lastBackup : null,
         theme: THEMES.includes(st.theme) ? st.theme : 'auto',
@@ -495,7 +509,8 @@
     date: todayStr(),    // 入力中の日付
     today: todayStr(),
     viewMonth: monthOf(todayStr()),  // 月初・支出・月間集計・クレジットで共通の、見ている月
-    sum: { range: 'month', cat: '', pay: '', store: '', by: 'cat' },  // 集計の画面の条件
+    sum: { range: 'month', cat: '', pay: '', store: '', q: '', by: 'cat' },  // 集計の画面の条件（q＝品目の検索。入れている間は全期間）
+    lowQ: '',            // 底値の画面の検索
     acc: { filter: '' },   // 口座の画面の履歴で絞っている口座・電子マネー（'acc:ID' / 'pay:ID'・空＝すべて）
   };
 
@@ -1486,14 +1501,6 @@
     for (const r of data.records) if (r.store && !storeNames.has(storeKey(r.store))) storeNames.set(storeKey(r.store), r.store);
     if (s.store && s.store !== STORE_NONE && !storeNames.has(s.store)) s.store = '';
 
-    const filtered = data.records.filter((r) =>
-      (s.range === 'all' || monthOf(r.date) === key)
-      && (!s.cat || r.categoryId === s.cat)
-      && (countsAsExpense(r) || s.cat === NO_EXPENSE_ID)   // 「支出に含まない」は、その項目で絞ったときだけ出す
-      && (!s.pay || r.paymentId === s.pay)
-      && (!s.store || storeKey(r.store) === s.store));
-    const total = sumAmount(filtered);
-
     const catSel = selectEl([['', 'すべての項目'], ...data.categories.map((c) => [c.id, `${c.icon} ${c.name}`])], s.cat, '項目で絞る');
     catSel.addEventListener('change', () => set({ cat: catSel.value }));
     const paySel = selectEl([['', 'すべての支払い方法'], ...data.payments.map((p) => [p.id, p.name])], s.pay, '支払い方法で絞る');
@@ -1502,16 +1509,45 @@
     const storeSel = selectEl([['', 'すべての購入先'], ...[...storeNames].sort((a, b) => a[1].localeCompare(b[1], 'ja')), [STORE_NONE, '（購入先なし）']], s.store, '購入先で絞る');
     storeSel.addEventListener('change', () => set({ store: storeSel.value }));
 
+    // 下の表だけを作り直す（検索の欄は作り直さないので、続けて打てる）
+    const results = h('div', { class: 'grid-2' });
+    const draw = () => {
+    const q = itemKey(s.q);
+    const filtered = data.records.filter((r) =>
+      (q || s.range === 'all' || monthOf(r.date) === key)
+      && (!q || itemKey(r.memo).includes(q))
+      && (!s.cat || r.categoryId === s.cat)
+      && (countsAsExpense(r) || s.cat === NO_EXPENSE_ID)   // 「支出に含まない」は、その項目で絞ったときだけ出す
+      && (!s.pay || r.paymentId === s.pay)
+      && (!s.store || storeKey(r.store) === s.store));
+    const total = sumAmount(filtered);
+
+    results.replaceChildren(...drawParts(filtered, total));
+    rangeField.hidden = !!q;
+    searchNote.hidden = !q;
+    clearBtn.hidden = !(s.q || s.cat || s.pay || s.store);
+    };
+
+    const search = h('input', { class: 'field-input', type: 'search', maxlength: '40', autocomplete: 'off', lang: 'ja', placeholder: '例：牛乳', 'aria-label': '品目で検索' });
+    search.value = s.q;
+    search.addEventListener('input', () => { s.q = search.value; draw(); renderMonthNav(); });
+    const searchNote = h('span', { class: 'panel-note' }, '検索中は全期間から探します');
+    const clearBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-inline', onclick: () => set({ cat: '', pay: '', store: '', q: '' }) }, '絞りこみを外す');
+    let rangeField;
+
     const controls = h('section', { class: 'panel' },
       h('div', { class: 'filter-bar' },
-        field('期間', segEl([['month', fmtMonth(key)], ['all', '全期間']], s.range, '期間', (v) => set({ range: v }))),
+        field('品目で検索', search),
+        searchNote,
+        rangeField = field('期間', segEl([['month', fmtMonth(key)], ['all', '全期間']], s.range, '期間', (v) => set({ range: v }))),
         field('項目', catSel),
         field('購入先', storeSel),
         field('支払い方法', paySel),
         field('集計のしかた', segEl([['cat', '項目別'], ['store', '購入先別'], ['pay', '支払い方法別'], ['date', '日付別'], ['month', '月別']], s.by, '集計のしかた', (v) => set({ by: v }))),
-        (s.cat || s.pay || s.store) && h('button', { type: 'button', class: 'btn btn-ghost btn-inline', onclick: () => set({ cat: '', pay: '', store: '' }) }, '絞りこみを外す')));
+        clearBtn));
 
     // グループごとの件数・金額
+    function drawParts(filtered, total) {
     const groups = new Map();
     for (const r of filtered) {
       const k = s.by === 'cat' ? r.categoryId : s.by === 'store' ? storeKey(r.store) : s.by === 'pay' ? r.paymentId : s.by === 'date' ? r.date : monthOf(r.date);
@@ -1538,14 +1574,14 @@
       const onClick = s.by === 'cat' ? () => set({ cat: s.cat === k ? '' : k })
         : s.by === 'store' ? () => set({ store: s.store === k ? '' : k })
         : s.by === 'pay' ? () => set({ pay: s.pay === k ? '' : k })
-          : s.by === 'month' ? () => { ui.viewMonth = k; set({ range: 'month' }); } : null;
+          : s.by === 'month' && !s.q ? () => { ui.viewMonth = k; set({ range: 'month' }); } : null;
       return {
         onClick,
         cells: [{ v: label(k), cls: s.by === 'date' ? 't-date' : null }, { num: true, v: `${g.n}件` }, { num: true, v: money(g.sum) }, { v: barCell(pct, barColor(k)), cls: 't-bar' }, { num: true, v: pctText(pct) }],
       };
     });
     const groupPanel = panel(`${headName}ごとの合計`,
-      h('span', { class: 'panel-note' }, s.by === 'cat' || s.by === 'pay' || s.by === 'store' ? '行を押すと、その条件で絞りこめます' : s.by === 'month' ? '行を押すと、その月を見られます' : ''),
+      h('span', { class: 'panel-note' }, s.by === 'cat' || s.by === 'pay' || s.by === 'store' ? '行を押すと、その条件で絞りこめます' : s.by === 'month' && !s.q ? '行を押すと、その月を見られます' : ''),
       rows.length
         ? table([{ t: headName }, { t: '件数', num: true }, { t: '金額', num: true }, { t: '割合' }, { t: '', num: true }], rows,
           [{ v: '合計' }, { num: true, v: `${filtered.length}件` }, { num: true, v: money(total) }, { v: '', span: 2 }])
@@ -1555,7 +1591,151 @@
     const listPanel = panel(`記録の一覧（${filtered.length}件）`, h('span', { class: 'panel-note' }, '行を押すと直せます'),
       filtered.length ? recordTable(sorted, { total: true, memoLabel: '品目' }) : emptyNote('この条件の記録はありません'));
 
-    $('#summary-body').replaceChildren(controls, h('div', { class: 'grid-2' }, h('div', { class: 'col' }, groupPanel), h('div', { class: 'col' }, listPanel)));
+    return [h('div', { class: 'col' }, groupPanel), h('div', { class: 'col' }, listPanel)];
+    }
+
+    draw();
+    $('#summary-body').replaceChildren(controls, results);
+  }
+
+  /* ---------- 底値（品目ごとの一番安い値段） ---------- */
+  // 大きさの違うものを比べるための「単位あたりの値段」。重さ・かさは100あたりにそろえる
+  function unitPrice(price, qty, unit) {
+    if (!price || !qty || !unit) return null;
+    const big = unit === 'kg' || unit === 'L';
+    const base = unit === 'g' || unit === 'kg' ? 'g' : unit === 'ml' || unit === 'L' ? 'ml' : '';
+    const value = base ? price / (qty * (big ? 1000 : 1)) * 100 : price / qty;
+    return { value, base: base || unit, text: `${base ? '100' + base : '1' + unit}あたり ${value.toLocaleString('ja-JP', { maximumFractionDigits: 1 })}円` };
+  }
+  const qtyText = (l) => (l.qty ? `${l.qty.toLocaleString('ja-JP')}${l.unit}` : '');
+
+  function renderLows() {
+    const results = h('div');
+    const draw = () => {
+      const q = itemKey(ui.lowQ);
+      const list = data.lows.filter((l) => !q || itemKey(l.item).includes(q))
+        .sort((a, b) => a.item.localeCompare(b.item, 'ja'));
+      const rows = list.map((l) => {
+        const u = unitPrice(l.price, l.qty, l.unit);
+        return {
+          onClick: () => openLowSheet(l, false),
+          cells: [
+            { v: l.item, cls: 't-memo', title: l.item },
+            { num: true, v: money(l.price) },
+            { num: true, v: qtyText(l) || '－' },
+            { num: true, v: u ? u.text : '－' },
+            { v: l.store, cls: 't-memo', title: l.store || null },
+            { v: fmtFullDate(l.date), cls: 't-date' },
+          ],
+        };
+      });
+      results.replaceChildren(rows.length
+        ? table([{ t: '品目' }, { t: '底値', num: true }, { t: '量', num: true }, { t: '単位あたり', num: true }, { t: '購入先' }, { t: '日付' }], rows)
+        : emptyNote(q ? 'この言葉の品目は登録されていません' : 'まだ登録がありません。「底値を追加」から登録します'));
+    };
+    const search = h('input', { class: 'field-input', type: 'search', maxlength: '40', autocomplete: 'off', lang: 'ja', placeholder: '品目で検索', 'aria-label': '底値を品目で検索' });
+    search.value = ui.lowQ;
+    search.addEventListener('input', () => { ui.lowQ = search.value; draw(); });
+    const add = h('button', { type: 'button', class: 'btn btn-primary btn-inline', onclick: () => openLowSheet({ id: newId(), item: ui.lowQ.trim(), price: 0, qty: 0, unit: '', store: '', date: todayStr() }, true) }, '底値を追加');
+    draw();
+    $('#lows-body').replaceChildren(panel(`底値の一覧（${data.lows.length}件）`, [search, add], results,
+      h('p', { class: 'note note-pad' }, '行を押すと直せます。重さ・かさは100gか100mlあたりにそろえて表示するので、大きさが違う品物も比べられます。')));
+  }
+
+  function openLowSheet(low, isNew) {
+    const itemInput = h('input', { class: 'field-input', type: 'text', maxlength: '40', list: 'low-item-list', autocomplete: 'off', lang: 'ja', placeholder: '例：牛乳', 'aria-label': '品目' });
+    itemInput.value = low.item;
+    const names = [...new Set(data.records.map((r) => r.memo).filter(Boolean))].slice(-300);
+    const itemList = h('datalist', { id: 'low-item-list' }, names.map((n) => h('option', { value: n })));
+    const price = amountField(low.price);
+    price.input.setAttribute('aria-label', '値段');
+    const qtyInput = h('input', { class: 'field-input', type: 'text', inputmode: 'decimal', maxlength: '8', autocomplete: 'off', placeholder: 'なくてもOK', 'aria-label': '量' });
+    qtyInput.value = low.qty || '';
+    const getQty = () => Number(qtyInput.value.normalize('NFKC').replace(/[^0-9.]/g, '')) || 0;
+    const unitSel = selectEl([['', '（単位なし）'], ...LOW_UNITS.map((u) => [u, u])], low.unit, '単位');
+    const storeInput = h('input', { class: 'field-input', type: 'text', maxlength: '20', list: 'store-list', autocomplete: 'off', placeholder: 'なくてもOK', 'aria-label': '購入先' });
+    storeInput.value = low.store;
+    const dateInput = h('input', { class: 'field-input', type: 'date', 'aria-label': '日付' });
+    dateInput.value = low.date;
+
+    const unitNote = h('p', { class: 'note note-strong' });
+    const hints = h('div');
+    const sameItem = () => data.lows.find((l) => l.id !== low.id && itemKey(l.item) === itemKey(itemInput.value));
+    const showUnit = () => {
+      const u = unitPrice(price.get(), getQty(), unitSel.value);
+      unitNote.textContent = u ? u.text : '';
+    };
+    // 同じ品目の登録済みの底値と、支出の記録の安い順（押すと、値段・購入先・日付が入る）
+    const showHints = () => {
+      const k = itemKey(itemInput.value);
+      const out = [];
+      const same = k && sameItem();
+      if (same) out.push(h('p', { class: 'note note-strong' }, `登録ずみの底値：${money(same.price)}${same.qty ? '／' + qtyText(same) : ''}${same.store ? '　' + same.store : ''}`));
+      const past = k ? data.records.filter((r) => r.amount > 0 && countsAsExpense(r) && itemKey(r.memo) === k)
+        .sort((a, b) => a.amount - b.amount || (a.date < b.date ? 1 : -1)).slice(0, 5) : [];
+      if (past.length) {
+        out.push(h('p', { class: 'note' }, '支出の記録から（安い順）。押すと値段・購入先・日付が入ります。まとめ買いの金額は、値段と量を直してください。'));
+        for (const r of past) {
+          out.push(h('p', null, linkBtn(`${money(r.amount)}　${r.store || '購入先なし'}　${fmtFullDate(r.date)}`, () => {
+            price.input.value = yen(r.amount);
+            storeInput.value = r.store || '';
+            dateInput.value = r.date;
+            showUnit();
+          })));
+        }
+      }
+      hints.replaceChildren(...out);
+    };
+    itemInput.addEventListener('input', showHints);
+    for (const el of [price.input, qtyInput]) el.addEventListener('input', showUnit);
+    unitSel.addEventListener('change', showUnit);
+    showUnit();
+    showHints();
+
+    const done = (message) => { save(); closeSheet(); renderAll(); showToast(message); };
+    const footer = [
+      h('button', {
+        type: 'button', class: 'btn btn-primary',
+        onclick: async () => {
+          const item = itemInput.value.trim().slice(0, 40);
+          if (!item) { itemInput.focus(); showToast('品目を入力してください'); return; }
+          const value = price.get();
+          if (!value) { price.input.focus(); showToast('値段を入力してください'); return; }
+          const qty = Math.min(getQty(), 999999);
+          if (qty && !unitSel.value) { unitSel.focus(); showToast('量を入れたときは、単位も選んでください'); return; }
+          // 底値は1つの品目につき1件
+          const same = sameItem();
+          if (same) {
+            const ok = await confirmDialog({ title: `「${same.item}」は登録ずみです。置きかえますか？`, message: `今の底値：${money(same.price)}${same.qty ? '／' + qtyText(same) : ''}\n新しい値段：${money(value)}`, okLabel: '置きかえる' });
+            if (!ok) return;
+            data.lows = data.lows.filter((l) => l.id !== same.id);
+          }
+          Object.assign(low, { item, price: value, qty, unit: qty ? unitSel.value : '', store: cleanStore(storeInput.value), date: /^\d{4}-\d{2}-\d{2}$/.test(dateInput.value) ? dateInput.value : low.date });
+          if (!data.lows.some((l) => l.id === low.id)) data.lows.push(low);
+          done(isNew ? '底値を登録しました' : '底値を直しました');
+        },
+      }, isNew ? '追加' : '保存'),
+    ];
+    if (!isNew) {
+      footer.unshift(h('button', {
+        type: 'button', class: 'btn btn-danger',
+        onclick: async () => {
+          const ok = await confirmDialog({ title: 'この底値を削除しますか？', message: `${low.item}　${money(low.price)}`, okLabel: '削除する', danger: true });
+          if (!ok) return;
+          data.lows = data.lows.filter((l) => l.id !== low.id);
+          done('削除しました');
+        },
+      }, '削除'));
+    }
+
+    openSheet(isNew ? '底値を追加' : '底値を直す', [
+      field('品目', itemInput), itemList,
+      hints,
+      field('値段（税込）', price.el),
+      h('div', { class: 'field-row' }, field('量', qtyInput), field('単位', unitSel)),
+      unitNote,
+      h('div', { class: 'field-row' }, field('購入先（店舗名）', storeInput), field('日付', dateInput)),
+    ], footer);
   }
 
   function renderReminder() {
@@ -2100,7 +2280,7 @@
   function renderMonthNav() {
     const key = ui.viewMonth;
     const range = monthRange();
-    $('#month-nav').hidden = !MONTH_TABS.includes(ui.tab) || (ui.tab === 'summary' && ui.sum.range === 'all');
+    $('#month-nav').hidden = !MONTH_TABS.includes(ui.tab) || (ui.tab === 'summary' && (ui.sum.range === 'all' || !!itemKey(ui.sum.q)));
     $('#month-title').textContent = fmtMonth(key);
     $('#month-range').textContent = periodText(key);
     $('#prev-month').disabled = key <= range.min;
@@ -2894,6 +3074,7 @@
     renderUtility();
     renderAccounts();
     renderSummary();
+    renderLows();
     renderSettings();
     renderMonthNav();
     renderReminder();

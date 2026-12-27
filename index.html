@@ -33,6 +33,7 @@
         <button type="button" class="tab" role="tab" data-tab="start" aria-selected="false">月初</button>
         <button type="button" class="tab" role="tab" data-tab="spend" aria-selected="true">支出</button>
         <button type="button" class="tab" role="tab" data-tab="summary" aria-selected="false">集計</button>
+        <button type="button" class="tab" role="tab" data-tab="lows" aria-selected="false">底値</button>
         <button type="button" class="tab" role="tab" data-tab="cards" aria-selected="false">クレジット</button>
         <button type="button" class="tab" role="tab" data-tab="utility" aria-selected="false">光熱費</button>
         <button type="button" class="tab" role="tab" data-tab="accounts" aria-selected="false">口座</button>
@@ -70,6 +71,11 @@
       <!-- ===== 集計 ===== -->
       <section class="view" data-view="summary" aria-label="集計">
         <div id="summary-body"></div>
+      </section>
+
+      <!-- ===== 底値：品目ごとの一番安い値段 ===== -->
+      <section class="view" data-view="lows" aria-label="底値">
+        <div id="lows-body"></div>
       </section>
 
       <!-- ===== クレジット ===== -->
